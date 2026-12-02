@@ -201,12 +201,25 @@ final class ClipbawdController: NSObject {
         state.focusToken += 1
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
+        TingLog.windows.notice("clipbawd shown on \(TingLog.describe(panel.screen), privacy: .public), key \(panel.isKeyWindow, privacy: .public), on active space \(panel.isOnActiveSpace, privacy: .public)")
     }
 
     func close() {
         guard isOpen else { return }
         state.isOpen = false
+        TingLog.windows.notice("clipbawd hidden")
         panel?.orderOut(nil)
+    }
+
+    /// After sleep, an unlock or a change of screens: close and drop the panel; the next
+    /// `open()` makes a new one for the screens and Spaces as they are now.
+    func recover() {
+        close()
+        guard let panel else { return }
+        // Ordered out and released, not `close()`d: a closed NSPanel may be released twice.
+        panel.onDismiss = nil
+        panel.orderOut(nil)
+        self.panel = nil
     }
 
     /// ↩ pastes into the app that was in front; ⌘↩ (`paste` false) only copies; ⇧↩ (`plainText`)

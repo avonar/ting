@@ -483,7 +483,8 @@ public struct LeaderDoubleTap: Sendable {
     private var heldKeys: Set<LauncherHotkey> = []
     public var isHeld: Bool { !heldKeys.isEmpty }
     private var firstPressAt: TimeInterval?
-    private var lastPressAt: TimeInterval?
+    /// The time of the last press, any monotonic clock; nil before the first one.
+    public private(set) var lastPressAt: TimeInterval?
 
     public init(isEnabled: Bool = true, window: TimeInterval = 0.3) {
         self.isEnabled = isEnabled
@@ -530,6 +531,13 @@ public struct LeaderDoubleTap: Sendable {
 
     /// The menu closed for another reason. Keeps `isHeld`: the key state is physical.
     public mutating func reset() {
+        firstPressAt = nil
+    }
+
+    /// After sleep, a lock or a change of screens: forget held keys and a pending double tap.
+    /// Their releases may never have arrived, so the next press counts as a new `.single`.
+    public mutating func forgetKeys() {
+        heldKeys.removeAll()
         firstPressAt = nil
     }
 }

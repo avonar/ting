@@ -92,6 +92,8 @@ final class AppModel {
     @ObservationIgnored private var launchaKey = LeaderDoubleTap(isEnabled: false)
     @ObservationIgnored private var clipbawdKey = LeaderDoubleTap(isEnabled: false)
     @ObservationIgnored private var chattaKey = LeaderDoubleTap(isEnabled: false)
+    /// Sleep, wake, locks and screen changes: logged, and a repair after wake or unlock.
+    @ObservationIgnored private let systemEvents = SystemEventMonitor()
     @ObservationIgnored private lazy var recordingGate = HotkeyRecordingGate { [weak self] in self?.setRecordingHotkey($0) }
     /// Loaded "ting" sounds by name; nil marks a name that cannot be loaded.
     @ObservationIgnored private var sounds: [String: NSSound?] = [:]
@@ -304,6 +306,41 @@ final class AppModel {
             if let message = current.toastMessage(since: previous) { self?.toast.show(message) }
         }
         launchaModel.prewarm()
+        // Tests (no windows) never watch the Mac's sleep, locks or screens.
+        if presentsWindows {
+            systemEvents.onRepair = { [weak self] event in self?.repairAfterSystemEvent(event) }
+            systemEvents.start()
+        }
+    }
+
+    /// After a wake, an unlock or a change of screens. A defensive repair: the leader once stopped
+    /// opening after a wake with a reconnected display and a full-screen app, cause unproven.
+    /// Forgets held keys and stuck states, registers every hotkey again and drops the launcher
+    /// panels made for the old screens.
+    func repairAfterSystemEvent(_ event: SystemEvent) {
+        TingLog.system.notice("repair after \(event.rawValue, privacy: .public): paused \(self.isPaused, privacy: .public), recording \(self.isRecordingHotkey, privacy: .public), menu tracking \(self.isMenuTracking, privacy: .public)")
+        // A menu really tracking runs the main run loop in event tracking mode.
+        if isMenuTracking, RunLoop.main.currentMode != .eventTracking {
+            TingLog.system.notice("repair: menu tracking was stuck, ended")
+            endMenuTracking()
+        }
+        leader.recover()
+        launcha.recover()
+        clipbawdPanel.recover()
+        launchaKey.forgetKeys()
+        clipbawdKey.forgetKeys()
+        chattaKey.forgetKeys()
+        for (slot, status) in hotkeys.reregisterAll() {
+            TingLog.hotkeys.notice("repair: \(String(describing: slot), privacy: .public) \(String(describing: status), privacy: .public)")
+        }
+        refreshAppShortcutProblems()
+        refreshMicroShortcutProblems()
+        refreshWindowShortcutProblems()
+        hotkeyStatus = hotkeys.status(.leader)
+        alternateLeaderStatus = hotkeys.status(.alternateLeader)
+        launchaHotkeyStatus = hotkeys.status(.launcha)
+        clipbawdHotkeyStatus = hotkeys.status(.clipbawd)
+        chattaHotkeyStatus = hotkeys.status(.chatta)
     }
 
     /// Loads the config file and the micro-apps folder again.
@@ -698,6 +735,7 @@ final class AppModel {
     }
 
     func hotkeyReleased(_ slot: HotkeyService.Slot) {
+        TingLog.hotkeys.notice("release \(String(describing: slot), privacy: .public) at \(ProcessInfo.processInfo.systemUptime, format: .fixed(precision: 3), privacy: .public)")
         switch slot {
         case .leader: leader.leaderReleased()
         case .alternateLeader: leader.leaderReleased(.alternateLeader)
@@ -709,7 +747,12 @@ final class AppModel {
     }
 
     func hotkeyPressed(_ slot: HotkeyService.Slot, at time: TimeInterval) {
-        guard !isMenuTracking else { return }
+        TingLog.hotkeys.notice("press \(String(describing: slot), privacy: .public) at \(time, format: .fixed(precision: 3), privacy: .public)")
+        guard !isMenuTracking else { return skipPress(slot, "menu tracking") }
+        if isPaused || isRecordingHotkey {
+            // Every hotkey is unregistered then, so this press came from a stale registration.
+            TingLog.hotkeys.notice("press \(String(describing: slot), privacy: .public) while \(self.isPaused ? "paused" : "recording a hotkey", privacy: .public)")
+        }
         switch slot {
         case .leader, .alternateLeader:
             // The leader switches from launcha back to selecta. A repeat of a held leader
@@ -747,27 +790,39 @@ final class AppModel {
             schedule.close()
             DispatchQueue.main.async { [weak self] in self?.runWindowCommand(command) }
         case .launcha:
-            guard launchaKey.press(at: time, menuOpen: false, menuOpenAtRoot: false) != .ignored else { return }
+            guard launchaKey.press(at: time, menuOpen: false, menuOpenAtRoot: false) != .ignored else {
+                return skipPress(slot, "held, previous press \(launchaKey.lastPressAt ?? -1)")
+            }
             if leader.isOpen { leader.close() }
             clipbawdPanel.close()
             schedule.close()
             launcha.toggle()
         case .clipbawd:
-            guard !isPaused, !isRecordingHotkey, config.clipbawd.enabled,
-                  clipbawdKey.press(at: time, menuOpen: false, menuOpenAtRoot: false) != .ignored else { return }
+            guard config.clipbawd.enabled else { return skipPress(slot, "clipbawd off") }
+            guard !isPaused, !isRecordingHotkey else { return }
+            guard clipbawdKey.press(at: time, menuOpen: false, menuOpenAtRoot: false) != .ignored else {
+                return skipPress(slot, "held, previous press \(clipbawdKey.lastPressAt ?? -1)")
+            }
             if leader.isOpen { leader.close() }
             if launcha.isOpen { launcha.close() }
             schedule.close()
             clipbawdPanel.toggle()
         case .chatta:
-            guard !isPaused, !isRecordingHotkey,
-                  chattaKey.press(at: time, menuOpen: false, menuOpenAtRoot: false) != .ignored else { return }
+            guard !isPaused, !isRecordingHotkey else { return }
+            guard chattaKey.press(at: time, menuOpen: false, menuOpenAtRoot: false) != .ignored else {
+                return skipPress(slot, "held, previous press \(chattaKey.lastPressAt ?? -1)")
+            }
             if leader.isOpen { leader.close() }
             if launcha.isOpen { launcha.close() }
             clipbawdPanel.close()
             schedule.close()
             chatta.toggle()
         }
+    }
+
+    /// A hotkey press that did nothing, and why.
+    private func skipPress(_ slot: HotkeyService.Slot, _ reason: String) {
+        TingLog.hotkeys.notice("press \(String(describing: slot), privacy: .public) skipped: \(reason, privacy: .public)")
     }
 
     func beginMenuTracking() {
