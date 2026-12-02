@@ -92,7 +92,7 @@ final class AppModel {
     @ObservationIgnored private var launchaKey = LeaderDoubleTap(isEnabled: false)
     @ObservationIgnored private var clipbawdKey = LeaderDoubleTap(isEnabled: false)
     @ObservationIgnored private var chattaKey = LeaderDoubleTap(isEnabled: false)
-    /// Sleep, wake, locks and screen changes, for the log.
+    /// Sleep, wake, locks and screen changes: logged, and a repair after wake or unlock.
     @ObservationIgnored private let systemEvents = SystemEventMonitor()
     @ObservationIgnored private lazy var recordingGate = HotkeyRecordingGate { [weak self] in self?.setRecordingHotkey($0) }
     /// Loaded "ting" sounds by name; nil marks a name that cannot be loaded.
@@ -307,7 +307,40 @@ final class AppModel {
         }
         launchaModel.prewarm()
         // Tests (no windows) never watch the Mac's sleep, locks or screens.
-        if presentsWindows { systemEvents.start() }
+        if presentsWindows {
+            systemEvents.onRepair = { [weak self] event in self?.repairAfterSystemEvent(event) }
+            systemEvents.start()
+        }
+    }
+
+    /// After a wake, an unlock or a change of screens. A defensive repair: the leader once stopped
+    /// opening after a wake with a reconnected display and a full-screen app, cause unproven.
+    /// Forgets held keys and stuck states, registers every hotkey again and drops the launcher
+    /// panels made for the old screens.
+    func repairAfterSystemEvent(_ event: SystemEvent) {
+        TingLog.system.notice("repair after \(event.rawValue, privacy: .public): paused \(self.isPaused, privacy: .public), recording \(self.isRecordingHotkey, privacy: .public), menu tracking \(self.isMenuTracking, privacy: .public)")
+        // A menu really tracking runs the main run loop in event tracking mode.
+        if isMenuTracking, RunLoop.main.currentMode != .eventTracking {
+            TingLog.system.notice("repair: menu tracking was stuck, ended")
+            endMenuTracking()
+        }
+        leader.recover()
+        launcha.recover()
+        clipbawdPanel.recover()
+        launchaKey.forgetKeys()
+        clipbawdKey.forgetKeys()
+        chattaKey.forgetKeys()
+        for (slot, status) in hotkeys.reregisterAll() {
+            TingLog.hotkeys.notice("repair: \(String(describing: slot), privacy: .public) \(String(describing: status), privacy: .public)")
+        }
+        refreshAppShortcutProblems()
+        refreshMicroShortcutProblems()
+        refreshWindowShortcutProblems()
+        hotkeyStatus = hotkeys.status(.leader)
+        alternateLeaderStatus = hotkeys.status(.alternateLeader)
+        launchaHotkeyStatus = hotkeys.status(.launcha)
+        clipbawdHotkeyStatus = hotkeys.status(.clipbawd)
+        chattaHotkeyStatus = hotkeys.status(.chatta)
     }
 
     /// Loads the config file and the micro-apps folder again.

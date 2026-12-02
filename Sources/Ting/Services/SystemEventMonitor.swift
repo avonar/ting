@@ -1,10 +1,15 @@
-// Watches sleep, wake, locks, screen and Space changes and logs each one.
+// Watches sleep, wake, locks, screen and Space changes. Logs each one and, after a wake, an unlock
+// or a change of screens, asks for one repair `SystemEvent.repairDelay` seconds after the last.
 import AppKit
 import TingCore
 
 @MainActor
 final class SystemEventMonitor {
+    /// Runs once per burst of events that need a repair; the argument is the last such event.
+    var onRepair: ((SystemEvent) -> Void)?
+
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+    private var pendingRepair: DispatchWorkItem?
 
     func start() {
         guard observers.isEmpty else { return }
@@ -33,6 +38,8 @@ final class SystemEventMonitor {
     func stop() {
         for (center, token) in observers { center.removeObserver(token) }
         observers.removeAll()
+        pendingRepair?.cancel()
+        pendingRepair = nil
     }
 
     func receive(_ event: SystemEvent) {
@@ -42,5 +49,15 @@ final class SystemEventMonitor {
         default:
             TingLog.system.notice("system: \(event.rawValue, privacy: .public)")
         }
+        guard event.needsRepair else { return }
+        pendingRepair?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.pendingRepair = nil
+                self?.onRepair?(event)
+            }
+        }
+        pendingRepair = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + SystemEvent.repairDelay, execute: work)
     }
 }
